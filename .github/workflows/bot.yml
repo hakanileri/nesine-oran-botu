@@ -1,0 +1,31 @@
+name: Nesine oran botu
+on:
+  schedule:
+    - cron: "*/5 * * * *"     # 5 dakikada bir (GitHub yoğunken birkaç dakika gecikebilir)
+  workflow_dispatch:          # elle çalıştırma
+concurrency:
+  group: bot
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  calis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Son veriyi al (veri dalı)
+        run: |
+          if git fetch --depth=1 origin veri; then git show origin/veri:nesine.db > nesine.db; else echo "veri dalı yok, boş başlıyor"; fi
+      - name: Botu çalıştır
+        run: python3 nesine_bot.py bulut
+      - name: Veriyi kaydet (veri dalı tek kayıt olarak tutulur, geçmiş birikmez)
+        run: |
+          mkdir -p /tmp/v && cp nesine.db /tmp/v/ && cd /tmp/v
+          git init -q -b veri
+          git add nesine.db
+          git -c user.name="nesine-bot" -c user.email="nesine-bot@users.noreply.github.com" commit -qm "veri $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" veri
+      - name: Günlük
+        if: always()
+        run: tail -n 5 bot.log || true

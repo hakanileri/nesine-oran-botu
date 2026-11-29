@@ -1,0 +1,6 @@
+__pycache__/
+*.log
+*.log.eski
+.bot.lock
+nesine.db
+*.csv
