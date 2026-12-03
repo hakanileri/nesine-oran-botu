@@ -88,6 +88,10 @@ def connect():
     CREATE TABLE IF NOT EXISTS iddia_adlari (mtid INTEGER, n INTEGER, iddia TEXT, secenek TEXT,
         PRIMARY KEY (mtid, n));
     """)
+    try:   # sonradan eklenen sütun: MS iddiasının minimum kombine sayısı (MBS 1 = tek oynanabilir)
+        con.execute("ALTER TABLE maclar ADD COLUMN mbs INTEGER")
+    except sqlite3.OperationalError:
+        pass
     global OYUNCU
     isim_dosyasi = os.path.join(HERE, "market_isimleri.json")
     if os.path.exists(isim_dosyasi):
@@ -177,6 +181,9 @@ def bulteni_kaydet(con):
                         (saat, ulke, lig, e["HN"], e.get("AN"), *[birlesik[c] for c in ORAN_COLS], simdi_s, kod))
             guncel += 1
             o = birlesik
+        mbs = next((m.get("MBS") for m in e.get("MA") or [] if m.get("MTID") == 1), None) or e.get("EMBS")
+        if mbs is not None:
+            con.execute("UPDATE maclar SET mbs=? WHERE kod=? AND durum='bekliyor'", (mbs, kod))
         if changed:
             con.execute(f"INSERT OR IGNORE INTO oran_gecmisi (kod, kayit_saati, {', '.join(ORAN_COLS)}) VALUES (?,?,{','.join('?'*len(ORAN_COLS))})",
                         (kod, simdi_s, *[o[c] for c in ORAN_COLS]))
