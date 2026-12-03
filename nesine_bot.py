@@ -87,6 +87,9 @@ def connect():
         PRIMARY KEY (kod, mtid, sov, n)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS iddia_adlari (mtid INTEGER, n INTEGER, iddia TEXT, secenek TEXT,
         PRIMARY KEY (mtid, n));
+    CREATE TABLE IF NOT EXISTS istatistik (
+        kod INTEGER PRIMARY KEY, mac_saati TEXT, lig TEXT, ev TEXT, deplasman TEXT, iy_skor TEXT, ms_skor TEXT,
+        korner_ev INTEGER, korner_dep INTEGER, iy_korner_ev INTEGER, iy_korner_dep INTEGER, ist TEXT);
     """)
     try:   # sonradan eklenen sütun: MS iddiasının minimum kombine sayısı (MBS 1 = tek oynanabilir)
         con.execute("ALTER TABLE maclar ADD COLUMN mbs INTEGER")
@@ -206,6 +209,48 @@ def sonuc_listesi(gun):
             stack.extend(x)
     return res
 
+ISTATISTIK_ARALIK = timedelta(minutes=60)
+ISTATISTIK_GERI_GUN = 14            # sonuç servisi yaklaşık 2 haftayı tutuyor
+
+def istatistik_kaydet(con):
+    """Biten BÜTÜN futbol maçlarının istatistiklerini (korner vb.) kaydet. Oranı olmayan maçlar da dahil:
+    takımların korner geçmişi bunlardan çıkar. Servis sadece ~2 hafta geriye gittiği için sürekli toplanmalı.
+    ist sütunu: 'kod:ev:dep;...'  (1 = korner, 14 = 1. yarı korner, 15 = 2. yarı korner; 0 olan değerler
+    serviste hiç yazılmıyor)."""
+    son = con.execute("SELECT deger FROM ayar WHERE anahtar='son_istatistik'").fetchone()
+    simdi = now()
+    if son and simdi - datetime.fromisoformat(son[0]) < ISTATISTIK_ARALIK:
+        return
+    bos = con.execute("SELECT COUNT(*) FROM istatistik").fetchone()[0] == 0 and not son
+    gunler = [(simdi - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(ISTATISTIK_GERI_GUN if bos else 2)]
+    satir = []
+    for g in gunler:
+        try:
+            res = sonuc_listesi(g)
+        except Exception as ex:
+            log(f"{g} istatistikleri alınamadı: {ex}"); continue
+        for kod, ev in res.items():
+            if ev.get("ST") not in ("MS", "UZT", "PEN") or not ev.get("SE"):
+                continue
+            se = {}
+            for x in ev["SE"]:
+                try:
+                    se[int(x["ET"])] = (float(x["H"]), float(x["A"]))
+                except (TypeError, ValueError, KeyError):
+                    pass
+            sk = {x["T"]: (x["H"], x["A"]) for x in ev.get("ES", [])}
+            ht, ft = sk.get(2), sk.get(3) or sk.get(1)
+            k = se.get(1); iyk = se.get(14, (0, 0)) if k else None
+            md = (ev.get("MD") or "")[:16].replace("T", " ")
+            satir.append((kod, md, ev.get("L"), ev.get("HTTR") or ev.get("HT"), ev.get("ATTR") or ev.get("AT"),
+                          f"{ht[0]}-{ht[1]}" if ht else None, f"{ft[0]}-{ft[1]}" if ft else None,
+                          *(map(int, k) if k else (None, None)), *(map(int, iyk) if iyk else (None, None)),
+                          ";".join(f"{e}:{h:g}:{a:g}" for e, (h, a) in sorted(se.items()))))
+    con.executemany("INSERT OR REPLACE INTO istatistik VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", satir)
+    con.execute("INSERT OR REPLACE INTO ayar VALUES ('son_istatistik', ?)", (simdi.isoformat(),))
+    con.commit()
+    log(f"İstatistik: {len(satir)} biten maçın istatistiği kaydedildi ({len(gunler)} gün)")
+
 def isaret(h, a):
     return "1" if h > a else "X" if h == a else "2"
 
@@ -295,6 +340,7 @@ def bulut_temizle(con):
     n = con.execute(f"SELECT COUNT(*) FROM maclar WHERE {secim}").fetchone()[0]
     for tablo in ("oran_gecmisi", "tum_oranlar", "maclar"):
         con.execute(f"DELETE FROM {tablo} WHERE {secim}")
+    con.execute("DELETE FROM istatistik WHERE kod IN (SELECT kod FROM sil)")
     con.commit()
     con.execute("VACUUM")
     if n:
@@ -307,7 +353,7 @@ def main(bulut=False):
     open(LOCK, "w").close()
     try:
         con = connect()
-        for adim in ((bulteni_kaydet, sonuclari_guncelle, bulut_temizle) if bulut else (bulteni_kaydet, sonuclari_guncelle, csv_yaz)):
+        for adim in ((bulteni_kaydet, sonuclari_guncelle, istatistik_kaydet, bulut_temizle) if bulut else (bulteni_kaydet, sonuclari_guncelle, istatistik_kaydet, csv_yaz)):
             try:
                 adim(con)
             except Exception as ex:
