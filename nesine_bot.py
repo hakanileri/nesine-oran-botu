@@ -95,6 +95,11 @@ def connect():
         con.execute("ALTER TABLE maclar ADD COLUMN mbs INTEGER")
     except sqlite3.OperationalError:
         pass
+    for sutun in ("kart_ev", "kart_dep", "iy_kart_ev", "iy_kart_dep"):   # kart puanı: sarı 1, kırmızı 2
+        try:
+            con.execute(f"ALTER TABLE istatistik ADD COLUMN {sutun} INTEGER")
+        except sqlite3.OperationalError:
+            pass
     global OYUNCU
     isim_dosyasi = os.path.join(HERE, "market_isimleri.json")
     if os.path.exists(isim_dosyasi):
@@ -212,17 +217,17 @@ def sonuc_listesi(gun):
 ISTATISTIK_ARALIK = timedelta(minutes=60)
 ISTATISTIK_GERI_GUN = 14            # sonuç servisi yaklaşık 2 haftayı tutuyor
 
-def istatistik_kaydet(con):
+def istatistik_kaydet(con, gun_sayisi=None):
     """Biten BÜTÜN futbol maçlarının istatistiklerini (korner vb.) kaydet. Oranı olmayan maçlar da dahil:
     takımların korner geçmişi bunlardan çıkar. Servis sadece ~2 hafta geriye gittiği için sürekli toplanmalı.
     ist sütunu: 'kod:ev:dep;...'  (1 = korner, 14 = 1. yarı korner, 15 = 2. yarı korner; 0 olan değerler
     serviste hiç yazılmıyor)."""
     son = con.execute("SELECT deger FROM ayar WHERE anahtar='son_istatistik'").fetchone()
     simdi = now()
-    if son and simdi - datetime.fromisoformat(son[0]) < ISTATISTIK_ARALIK:
+    if gun_sayisi is None and son and simdi - datetime.fromisoformat(son[0]) < ISTATISTIK_ARALIK:
         return
     bos = con.execute("SELECT COUNT(*) FROM istatistik").fetchone()[0] == 0 and not son
-    gunler = [(simdi - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(ISTATISTIK_GERI_GUN if bos else 2)]
+    gunler = [(simdi - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(gun_sayisi or (ISTATISTIK_GERI_GUN if bos else 2))]
     satir = []
     for g in gunler:
         try:
@@ -230,7 +235,7 @@ def istatistik_kaydet(con):
         except Exception as ex:
             log(f"{g} istatistikleri alınamadı: {ex}"); continue
         for kod, ev in res.items():
-            if ev.get("ST") not in ("MS", "UZT", "PEN") or not ev.get("SE"):
+            if ev.get("ST") not in ("MS", "UZT", "PEN") or not (ev.get("SE") or ev.get("MEWS") or ev.get("ME")):
                 continue
             se = {}
             for x in ev["SE"]:
@@ -242,11 +247,23 @@ def istatistik_kaydet(con):
             ht, ft = sk.get(2), sk.get(3) or sk.get(1)
             k = se.get(1); iyk = se.get(14, (0, 0)) if k else None
             md = (ev.get("MD") or "")[:16].replace("T", " ")
+            # kart puanı (sarı 1, kırmızı 2) olay listesinden: T 5 sarı, 6 kırmızı, 7 ikinci sarıdan kırmızı;
+            # TS 1 ev / 2 deplasman; S 2 = 1. yarı
+            olay = [x for x in (ev.get("MEWS") or []) + (ev.get("ME") or []) if x.get("T") in (5, 6, 7) and x.get("TS") in (1, 2)]
+            if olay:
+                kp = [sum(1 if x["T"] == 5 else 2 for x in olay if x["TS"] == t) for t in (1, 2)]
+                ikp = [sum(1 if x["T"] == 5 else 2 for x in olay if x["TS"] == t and x.get("S") == 2) for t in (1, 2)]
+            elif 3 in se or 4 in se:
+                kp = [int(se.get(3, (0, 0))[i] + 2 * se.get(4, (0, 0))[i]) for i in (0, 1)]; ikp = [None, None]
+            else:
+                kp = ikp = [None, None]
             satir.append((kod, md, ev.get("L"), ev.get("HTTR") or ev.get("HT"), ev.get("ATTR") or ev.get("AT"),
                           f"{ht[0]}-{ht[1]}" if ht else None, f"{ft[0]}-{ft[1]}" if ft else None,
                           *(map(int, k) if k else (None, None)), *(map(int, iyk) if iyk else (None, None)),
-                          ";".join(f"{e}:{h:g}:{a:g}" for e, (h, a) in sorted(se.items()))))
-    con.executemany("INSERT OR REPLACE INTO istatistik VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", satir)
+                          ";".join(f"{e}:{h:g}:{a:g}" for e, (h, a) in sorted(se.items())), *kp, *ikp))
+    con.executemany("""INSERT OR REPLACE INTO istatistik (kod, mac_saati, lig, ev, deplasman, iy_skor, ms_skor, korner_ev,
+                       korner_dep, iy_korner_ev, iy_korner_dep, ist, kart_ev, kart_dep, iy_kart_ev, iy_kart_dep)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", satir)
     con.execute("INSERT OR REPLACE INTO ayar VALUES ('son_istatistik', ?)", (simdi.isoformat(),))
     con.commit()
     log(f"İstatistik: {len(satir)} biten maçın istatistiği kaydedildi ({len(gunler)} gün)")
